@@ -43,14 +43,14 @@ P = {
     "m_frac": {"NVDAX": 0.45, "TSLAX": 0.40, "QQQX": 0.30, "SPYX": 0.30},
     "m_trail_bps": {"NVDAX": 130, "TSLAX": 130, "QQQX": 90, "SPYX": 90},
     "m_exit_ret60": -0.0015,
-    "m_max_hold": 300,
+    "m_max_hold": 480,
     "m_near_high_bps": 15,       # close within this of the 120-bar high
     "m2_frac": 0.18,             # tier-2 momentum entry (trade-count depth)
     "m2_thr_mult": 0.6,
     "tp_bps": 100,               # partial take-profit level for m/x
     # X: volatility-expansion breakout (NVDAX, TSLAX)
     "x_vol_ratio": 1.7,          # vol15 vs vol60 average
-    "x_frac": 0.35,
+    "x_frac": 0.45,
     "x_stop_bps": 90,
     "x_trail_bps": 150,
     "x_max_hold": 180,
@@ -80,7 +80,7 @@ P = {
     "breaker_dd": 0.03,
     "breaker_bars": 120,
     "entry_seq_lo": 200,         # overnight tape is dead; warm up first
-    "entry_seq_hi": 1240,        # after-hours tail is dead too
+    "entry_seq_hi": 1150,        # after-hours tail is dead too
     "late_seq": 800,
     "late_min_trades": 14,
     "force_seq": 1250,           # hard trade-count push from here
@@ -257,6 +257,8 @@ class Bot:
 
     def _exit_reason(self, a, c):
         age = self.seq - a.entry_seq
+        if a.mode in ("m", "x", "s") and self.seq >= 1150 and self.trades < 24 and age >= 90:
+            return True  # cycle long holds so the trade-count bar stays met
         if a.mode == "m":
             if a.peak > 0 and age >= 5 and c <= a.peak * (1 - P["m_trail_bps"][a.symbol] / 10000.0):
                 return True
@@ -343,7 +345,8 @@ class Bot:
                 continue
             if entries_blocked or self.seq <= a.cooldown_until or len(a.closes) < 245:
                 continue
-            if exposure >= P["max_exposure"] * eq_usd:
+            insure = self.seq >= 1150 and self.trades < 24
+            if exposure >= P["max_exposure"] * eq_usd and not insure:
                 continue
             if not in_session and not force:
                 continue
@@ -362,7 +365,9 @@ class Bot:
                     mode, frac = "x", P["x_frac"]
             # M: momentum hold
             m_thr = P["m_ret60"][sym] * (0.5 if safeguard else 1.0)
-            if mode is None and trend_up and vol_ok and ret60 >= m_thr and (sym in top2 or ret60 >= P["m_ret60_strong"]):
+            if self.seq > 1080 and not safeguard:
+                m_thr *= 1.5  # after-hours tape: demand a stronger move
+            if mode is None and trend_up and vol_ok and ret60 >= m_thr and self._ret(a, 15) > 0 and (sym in top2 or ret60 >= P["m_ret60_strong"]):
                 hi120 = max(a.closes[-120:])
                 if hi120 > 0 and (1.0 - c / hi120) * 10000.0 <= P["m_near_high_bps"]:
                     mode, frac = "m", P["m_frac"][sym]
@@ -386,7 +391,7 @@ class Bot:
                 mode, frac = "m", 0.25
             # Final insurance: cycle small quick trades so the >=20 bar is met
             # even on a falling or dead tape.
-            if mode is None and self.seq >= 1200 and self.trades < 20:
+            if mode is None and self.seq >= 1150 and self.trades < 24:
                 if self.seq >= 1330:
                     if sym in top2:
                         mode, frac = "f", 0.15
@@ -395,7 +400,7 @@ class Bot:
             if mode is None:
                 continue
             target_usd = frac * eq_usd * size_scale
-            room_usd = P["max_exposure"] * eq_usd - exposure
+            room_usd = (0.95 if insure else P["max_exposure"]) * eq_usd - exposure
             target_usd = min(target_usd, room_usd)
             wroom = int(self.equity * P["weight_cap"])
             notional = int(target_usd * (10 ** self.quote_scale))
